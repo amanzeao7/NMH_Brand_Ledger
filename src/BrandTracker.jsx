@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Wallet, Package, ArrowDownCircle, ArrowUpCircle, Plus, Trash2, Check,
   AlertCircle, Pencil, X, Send, Repeat, LayoutGrid, LogOut, PackagePlus,
-  ShoppingBag, TrendingUp, ImagePlus, Loader2,
+  ShoppingBag, TrendingUp, ImagePlus, Loader2, Tags, Ruler,
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend,
@@ -80,6 +80,7 @@ const emptyData = () => ({
   expenses: [],
   fxRate: null,
   fxRateUpdated: null,
+  categories: [],
 });
 
 /* Best available per-unit cost for a product, given current stock context */
@@ -219,6 +220,7 @@ export default function BrandTracker({ session }) {
         <div style={styles.content}>
           {tab === "overview" && <Overview data={data} setData={setData} />}
           {tab === "products" && <Products data={data} setData={setData} userId={userId} />}
+          {tab === "categories" && <Categories data={data} setData={setData} />}
           {tab === "income" && <Ledger kind="income" data={data} setData={setData} />}
           {tab === "expenses" && <Ledger kind="expenses" data={data} setData={setData} />}
         </div>
@@ -277,6 +279,7 @@ function Sidebar({ tab, setTab, onReset, email }) {
   const items = [
     { id: "overview", label: "Overview", icon: LayoutGrid },
     { id: "products", label: "Products", icon: Package },
+    { id: "categories", label: "Categories", icon: Tags },
     { id: "income", label: "Income", icon: ArrowDownCircle },
     { id: "expenses", label: "Expenses", icon: ArrowUpCircle },
   ];
@@ -571,6 +574,240 @@ function EmptyRow({ text }) {
   return <div style={{ padding: "14px 0", fontSize: 13, color: "var(--ink-soft)", fontStyle: "italic" }}>{text}</div>;
 }
 
+/* Sum of a stockBySize object, used to keep product.stock in sync as the canonical total */
+function sumSizes(obj) {
+  return Object.values(obj || {}).reduce((a, b) => a + (Number(b) || 0), 0);
+}
+
+function FilterPill({ label, active, onClick }) {
+  return (
+    <button
+      className="nmh-btn"
+      onClick={onClick}
+      style={{
+        fontSize: 12.5, fontFamily: "var(--font-body)", padding: "6px 12px", borderRadius: 20,
+        border: "1px solid var(--line)", background: active ? "var(--charcoal)" : "var(--paper-raised)",
+        color: active ? "#fff" : "var(--ink-soft)",
+      }}
+    >
+      {label}
+    </button>
+  );
+}
+
+function SizeGuideTable({ category }) {
+  const sizes = category?.sizes || [];
+  const fields = category?.measurementFields || [];
+  if (!sizes.length || !fields.length) {
+    return <EmptyRow text="No size guide set up for this category yet." />;
+  }
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table style={styles.sizeTable}>
+        <thead>
+          <tr>
+            <th style={styles.sizeTh}>Size</th>
+            {fields.map((f) => <th key={f.id} style={styles.sizeTh}>{f.label}{f.unit ? ` (${f.unit})` : ""}</th>)}
+          </tr>
+        </thead>
+        <tbody>
+          {sizes.map((s) => (
+            <tr key={s}>
+              <td style={{ ...styles.sizeTd, fontWeight: 600 }}>{s}</td>
+              {fields.map((f) => (
+                <td key={f.id} style={styles.sizeTd}>{category.sizeGuide?.[s]?.[f.id] ?? "—"}</td>
+              ))}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+/* ---------------------------------------------------------------------- */
+/* Categories + size guides                                                */
+/* ---------------------------------------------------------------------- */
+
+function Categories({ data, setData }) {
+  const [form, setForm] = useState(null);
+  const [expanded, setExpanded] = useState(null);
+
+  const addOrUpdate = (category) => {
+    setData((d) => {
+      const exists = d.categories.some((c) => c.id === category.id);
+      return { ...d, categories: exists ? d.categories.map((c) => (c.id === category.id ? category : c)) : [...d.categories, category] };
+    });
+    setForm(null);
+  };
+
+  const remove = (id) => {
+    if (!window.confirm("Delete this category? Products assigned to it will become uncategorised (their stock and size guide links will be cleared).")) return;
+    setData((d) => ({
+      ...d,
+      categories: d.categories.filter((c) => c.id !== id),
+      products: d.products.map((p) => (p.categoryId === id ? { ...p, categoryId: null, stockBySize: null, soldBySize: null } : p)),
+    }));
+  };
+
+  return (
+    <div>
+      <SectionHeader
+        title="Categories"
+        sub="Product categories, sizes, and size guides"
+        action={<button className="nmh-btn" style={styles.primaryBtn} onClick={() => setForm({})}><Plus size={14} /> Add category</button>}
+      />
+
+      {form && <CategoryForm initial={form} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
+
+      {data.categories.length === 0 && !form && (
+        <div style={styles.card}><EmptyRow text="No categories yet. Add one (e.g. Hoodie, Zip-up, Shorts) to organise products and set up size guides." /></div>
+      )}
+
+      <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
+        {data.categories.map((c) => {
+          const productCount = data.products.filter((p) => p.categoryId === c.id).length;
+          const isExpanded = expanded === c.id;
+          return (
+            <div key={c.id} style={styles.card}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
+                <div>
+                  <div style={{ fontFamily: "var(--font-display)", fontSize: 18, fontWeight: 600 }}>{c.name}</div>
+                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 12, color: "var(--ink-soft)", marginTop: 2 }}>
+                    {(c.sizes || []).join(" · ") || "No sizes set"} · {productCount} product{productCount === 1 ? "" : "s"}
+                  </div>
+                </div>
+                <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+                  <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => setExpanded(isExpanded ? null : c.id)}>
+                    <Ruler size={13} /> {isExpanded ? "Hide size guide" : "Size guide"}
+                  </button>
+                  <button className="nmh-btn" style={styles.iconGhost} onClick={() => setForm(c)}><Pencil size={14} /></button>
+                  <button className="nmh-btn" style={styles.iconGhost} onClick={() => remove(c.id)}><Trash2 size={14} /></button>
+                </div>
+              </div>
+              {isExpanded && (
+                <div style={{ marginTop: 12, paddingTop: 12, borderTop: "1px solid var(--line)" }}>
+                  <SizeGuideTable category={c} />
+                </div>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+function CategoryForm({ initial, onSave, onCancel }) {
+  const [name, setName] = useState(initial.name || "");
+  const [sizesText, setSizesText] = useState((initial.sizes || []).join(", "));
+  const [fields, setFields] = useState(initial.measurementFields || []);
+  const [sizeGuide, setSizeGuide] = useState(initial.sizeGuide || {});
+  const [newFieldLabel, setNewFieldLabel] = useState("");
+  const [newFieldUnit, setNewFieldUnit] = useState("cm");
+
+  const sizes = sizesText.split(",").map((s) => s.trim()).filter(Boolean);
+
+  const addField = () => {
+    if (!newFieldLabel.trim()) return;
+    setFields((f) => [...f, { id: uid(), label: newFieldLabel.trim(), unit: newFieldUnit.trim() }]);
+    setNewFieldLabel("");
+  };
+
+  const removeField = (id) => {
+    setFields((f) => f.filter((x) => x.id !== id));
+    setSizeGuide((sg) => {
+      const next = {};
+      Object.keys(sg).forEach((size) => {
+        const { [id]: _drop, ...rest } = sg[size] || {};
+        next[size] = rest;
+      });
+      return next;
+    });
+  };
+
+  const setMeasurement = (size, fieldId, value) => {
+    setSizeGuide((sg) => ({ ...sg, [size]: { ...(sg[size] || {}), [fieldId]: value } }));
+  };
+
+  const save = () => {
+    if (!name.trim()) return;
+    onSave({ id: initial.id || uid(), name: name.trim(), sizes, measurementFields: fields, sizeGuide });
+  };
+
+  return (
+    <div style={{ ...styles.card, marginBottom: 14, background: "var(--paper-raised)" }}>
+      <div style={styles.formGrid}>
+        <Field label="Category name" span={2}>
+          <input style={styles.input} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Shorts" />
+        </Field>
+        <Field label="Sizes (comma separated)" span={2}>
+          <input style={styles.input} value={sizesText} onChange={(e) => setSizesText(e.target.value)} placeholder="e.g. S, M, L, XL" />
+        </Field>
+      </div>
+
+      <div style={{ marginTop: 14 }}>
+        <div style={styles.cardHeader}>Measurement fields</div>
+        {fields.length > 0 && (
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+            {fields.map((f) => (
+              <span key={f.id} style={{ ...styles.pill, gap: 6 }}>
+                {f.label}{f.unit ? ` (${f.unit})` : ""}
+                <button type="button" onClick={() => removeField(f.id)} style={{ background: "none", border: "none", cursor: "pointer", color: "var(--rust)", padding: 0, display: "flex" }}>
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+        <div style={{ display: "flex", gap: 8 }}>
+          <input style={{ ...styles.input, flex: 1 }} placeholder="Field name, e.g. Inseam" value={newFieldLabel} onChange={(e) => setNewFieldLabel(e.target.value)} />
+          <input style={{ ...styles.input, width: 90 }} placeholder="Unit" value={newFieldUnit} onChange={(e) => setNewFieldUnit(e.target.value)} />
+          <button type="button" className="nmh-btn" style={styles.secondaryBtnSm} onClick={addField}><Plus size={13} /> Add field</button>
+        </div>
+      </div>
+
+      {sizes.length > 0 && fields.length > 0 && (
+        <div style={{ marginTop: 14 }}>
+          <div style={styles.cardHeader}>Size guide values</div>
+          <div style={{ overflowX: "auto" }}>
+            <table style={styles.sizeTable}>
+              <thead>
+                <tr>
+                  <th style={styles.sizeTh}>Size</th>
+                  {fields.map((f) => <th key={f.id} style={styles.sizeTh}>{f.label}{f.unit ? ` (${f.unit})` : ""}</th>)}
+                </tr>
+              </thead>
+              <tbody>
+                {sizes.map((s) => (
+                  <tr key={s}>
+                    <td style={{ ...styles.sizeTd, fontWeight: 600 }}>{s}</td>
+                    {fields.map((f) => (
+                      <td key={f.id} style={styles.sizeTd}>
+                        <input
+                          type="number"
+                          style={{ ...styles.input, width: 70, padding: "5px 7px" }}
+                          value={sizeGuide[s]?.[f.id] ?? ""}
+                          onChange={(e) => setMeasurement(s, f.id, e.target.value)}
+                        />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
+        <button className="nmh-btn" style={styles.primaryBtn} onClick={save}>Save category</button>
+        <button className="nmh-btn" style={styles.secondaryBtn} onClick={onCancel}>Cancel</button>
+      </div>
+    </div>
+  );
+}
+
 function FxRateCard({ data, setData }) {
   const [refreshing, setRefreshing] = useState(false);
   const [editing, setEditing] = useState(false);
@@ -643,7 +880,9 @@ function FxRateCard({ data, setData }) {
 function Products({ data, setData, userId }) {
   const [form, setForm] = useState(null);
   const [saleFor, setSaleFor] = useState(null);
-  const [restockFor, setRestockFor] = useState(null);
+  const [stockFor, setStockFor] = useState(null);
+  const [guideFor, setGuideFor] = useState(null);
+  const [categoryFilter, setCategoryFilter] = useState("all");
 
   const addOrUpdate = (product) => {
     setData((d) => {
@@ -660,19 +899,25 @@ function Products({ data, setData, userId }) {
     setData((d) => ({ ...d, products: d.products.filter((p) => p.id !== id) }));
   };
 
-  const logSale = (product, qty) => {
+  const logSale = (product, size, qty) => {
     const q = Number(qty);
     if (!q || q <= 0) return;
     setData((d) => ({
       ...d,
-      products: d.products.map((p) =>
-        p.id === product.id ? { ...p, stock: Math.max((Number(p.stock) || 0) - q, 0), sold: (Number(p.sold) || 0) + q } : p
-      ),
+      products: d.products.map((p) => {
+        if (p.id !== product.id) return p;
+        if (size && p.stockBySize) {
+          const stockBySize = { ...p.stockBySize, [size]: Math.max((Number(p.stockBySize[size]) || 0) - q, 0) };
+          const soldBySize = { ...(p.soldBySize || {}), [size]: (Number(p.soldBySize?.[size]) || 0) + q };
+          return { ...p, stockBySize, soldBySize, stock: sumSizes(stockBySize), sold: (Number(p.sold) || 0) + q };
+        }
+        return { ...p, stock: Math.max((Number(p.stock) || 0) - q, 0), sold: (Number(p.sold) || 0) + q };
+      }),
       income: [
         ...d.income,
         {
           id: uid(),
-          description: `${product.name} × ${q}`,
+          description: `${product.name}${size ? ` (${size})` : ""} × ${q}`,
           amount: q * (Number(product.salePrice) || 0),
           type: "standalone",
           frequency: null,
@@ -686,6 +931,14 @@ function Products({ data, setData, userId }) {
     setSaleFor(null);
   };
 
+  const saveStock = (product, stockBySize) => {
+    setData((d) => ({
+      ...d,
+      products: d.products.map((p) => (p.id === product.id ? { ...p, stockBySize, stock: sumSizes(stockBySize) } : p)),
+    }));
+    setStockFor(null);
+  };
+
   const restock = (product, qty) => {
     const q = Number(qty);
     if (!q || q <= 0) return;
@@ -693,8 +946,10 @@ function Products({ data, setData, userId }) {
       ...d,
       products: d.products.map((p) => (p.id === product.id ? { ...p, stock: (Number(p.stock) || 0) + q } : p)),
     }));
-    setRestockFor(null);
+    setStockFor(null);
   };
+
+  const visibleProducts = data.products.filter((p) => categoryFilter === "all" || p.categoryId === categoryFilter);
 
   return (
     <div>
@@ -706,16 +961,33 @@ function Products({ data, setData, userId }) {
 
       <FxRateCard data={data} setData={setData} />
 
-      {form && <ProductForm initial={form} userId={userId} fxRate={data.fxRate} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
+      {data.categories.length > 0 && (
+        <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+          <FilterPill label={`All (${data.products.length})`} active={categoryFilter === "all"} onClick={() => setCategoryFilter("all")} />
+          {data.categories.map((c) => (
+            <FilterPill
+              key={c.id}
+              label={`${c.name} (${data.products.filter((p) => p.categoryId === c.id).length})`}
+              active={categoryFilter === c.id}
+              onClick={() => setCategoryFilter(c.id)}
+            />
+          ))}
+        </div>
+      )}
 
-      {data.products.length === 0 && !form && <div style={styles.card}><EmptyRow text="No products yet. Add your first one above." /></div>}
+      {form && <ProductForm initial={form} userId={userId} fxRate={data.fxRate} categories={data.categories} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
+
+      {visibleProducts.length === 0 && !form && <div style={styles.card}><EmptyRow text="No products here yet." /></div>}
 
       <div style={{ display: "flex", flexDirection: "column", gap: 12, marginTop: 14 }}>
-        {data.products.map((p) => {
+        {visibleProducts.map((p) => {
           const margin50 = (Number(p.salePrice) || 0) - bestCost(p);
           const marginSample = (Number(p.salePrice) || 0) - worstCost(p);
           const marginPct = p.salePrice ? Math.round((margin50 / p.salePrice) * 100) : 0;
           const lowStock = Number(p.stock) <= 3;
+          const category = data.categories.find((c) => c.id === p.categoryId);
+          const hasSizes = !!(category?.sizes?.length);
+          const hasGuide = !!(category?.measurementFields?.length);
           return (
             <div key={p.id} style={styles.card}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
@@ -728,7 +1000,10 @@ function Products({ data, setData, userId }) {
                     </div>
                   )}
                   <div>
-                    <div style={{ fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>{p.name}</div>
+                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                      <div style={{ fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>{p.name}</div>
+                      {category && <span style={styles.pill}>{category.name}</span>}
+                    </div>
                     <div style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--ink-soft)", marginTop: 2 }}>
                       Sale price {fmtGBP2(p.salePrice)} · margin ~{fmtGBP2(margin50)} ({marginPct}%) at best batch
                     </div>
@@ -736,15 +1011,41 @@ function Products({ data, setData, userId }) {
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
-                  <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => setRestockFor(p)}><PackagePlus size={13} /> Restock</button>
+                  {hasGuide && (
+                    <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => setGuideFor(guideFor === p.id ? null : p.id)}>
+                      <Ruler size={13} /> Size guide
+                    </button>
+                  )}
+                  <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => setStockFor(p)}>
+                    <PackagePlus size={13} /> {hasSizes ? "Manage stock" : "Restock"}
+                  </button>
                   <button className="nmh-btn" style={{ ...styles.secondaryBtnSm, background: "var(--charcoal)", color: "#fff", border: "none" }} onClick={() => setSaleFor(p)}><ShoppingBag size={13} /> Log sale</button>
                   <button className="nmh-btn" style={styles.iconGhost} onClick={() => setForm(p)}><Pencil size={14} /></button>
                   <button className="nmh-btn" style={styles.iconGhost} onClick={() => remove(p.id)}><Trash2 size={14} /></button>
                 </div>
               </div>
 
-              {saleFor?.id === p.id && <InlineQtyForm label="Units sold" cta="Log sale" onSubmit={(q) => logSale(p, q)} onCancel={() => setSaleFor(null)} />}
-              {restockFor?.id === p.id && <InlineQtyForm label="Units received" cta="Add to stock" onSubmit={(q) => restock(p, q)} onCancel={() => setRestockFor(null)} />}
+              {guideFor === p.id && (
+                <div style={{ marginTop: 12, padding: 12, background: "var(--paper)", borderRadius: 8 }}>
+                  <SizeGuideTable category={category} />
+                </div>
+              )}
+
+              {saleFor?.id === p.id && (
+                hasSizes ? (
+                  <SaleForm sizes={category.sizes} stockBySize={p.stockBySize} onSubmit={(size, q) => logSale(p, size, q)} onCancel={() => setSaleFor(null)} />
+                ) : (
+                  <InlineQtyForm label="Units sold" cta="Log sale" onSubmit={(q) => logSale(p, null, q)} onCancel={() => setSaleFor(null)} />
+                )
+              )}
+
+              {stockFor?.id === p.id && (
+                hasSizes ? (
+                  <StockManager sizes={category.sizes} stockBySize={p.stockBySize} onSave={(sbs) => saveStock(p, sbs)} onCancel={() => setStockFor(null)} />
+                ) : (
+                  <InlineQtyForm label="Units received" cta="Add to stock" onSubmit={(q) => restock(p, q)} onCancel={() => setStockFor(null)} />
+                )
+              )}
 
               <div style={styles.priceGrid}>
                 <PriceCell label="Sample / single unit" value={p.sampleCost} />
@@ -752,6 +1053,16 @@ function Products({ data, setData, userId }) {
                 <PriceCell label="Cost @ 20" value={p.cost20} />
                 <PriceCell label="Cost @ 50" value={p.cost50} />
               </div>
+
+              {hasSizes && p.stockBySize && (
+                <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 12 }}>
+                  {category.sizes.map((s) => (
+                    <span key={s} style={{ ...styles.pill, fontSize: 11.5 }}>
+                      {s}: {p.stockBySize?.[s] ?? 0}
+                    </span>
+                  ))}
+                </div>
+              )}
 
               <div style={{ display: "flex", gap: 18, marginTop: 12, flexWrap: "wrap" }}>
                 <MiniStat label="Stock on hand" value={p.stock ?? 0} warn={lowStock} />
@@ -765,6 +1076,51 @@ function Products({ data, setData, userId }) {
           );
         })}
       </div>
+    </div>
+  );
+}
+
+function StockManager({ sizes, stockBySize, onSave, onCancel }) {
+  const [values, setValues] = useState(() => {
+    const init = {};
+    sizes.forEach((s) => { init[s] = stockBySize?.[s] ?? 0; });
+    return init;
+  });
+
+  const setVal = (size, v) => setValues((old) => ({ ...old, [size]: v }));
+
+  return (
+    <div style={{ marginTop: 10, padding: 12, background: "var(--paper)", borderRadius: 8 }}>
+      <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>Set current stock for each size:</div>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginBottom: 10 }}>
+        {sizes.map((s) => (
+          <div key={s}>
+            <div style={{ fontFamily: "var(--font-mono)", fontSize: 10.5, color: "var(--ink-soft)", marginBottom: 3 }}>{s}</div>
+            <input type="number" style={{ ...styles.input, width: 64 }} value={values[s]} onChange={(e) => setVal(s, e.target.value)} />
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 8 }}>
+        <button className="nmh-btn" style={styles.primaryBtn} onClick={() => onSave(values)}>Save stock</button>
+        <button className="nmh-btn" style={styles.iconGhost} onClick={onCancel}><X size={16} /></button>
+      </div>
+    </div>
+  );
+}
+
+function SaleForm({ sizes, stockBySize, onSubmit, onCancel }) {
+  const [size, setSize] = useState(sizes[0] || "");
+  const [qty, setQty] = useState("");
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10, padding: 10, background: "var(--paper)", borderRadius: 8, flexWrap: "wrap" }}>
+      <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Size</span>
+      <select style={{ ...styles.input, width: 90 }} value={size} onChange={(e) => setSize(e.target.value)}>
+        {sizes.map((s) => <option key={s} value={s}>{s} ({stockBySize?.[s] ?? 0} in stock)</option>)}
+      </select>
+      <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Units sold</span>
+      <input autoFocus type="number" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={(e) => e.key === "Enter" && onSubmit(size, qty)} style={{ ...styles.input, width: 80 }} />
+      <button className="nmh-btn" style={{ ...styles.primaryBtn, background: "var(--charcoal)" }} onClick={() => onSubmit(size, qty)}>Log sale</button>
+      <button className="nmh-btn" style={styles.iconGhost} onClick={onCancel}><X size={16} /></button>
     </div>
   );
 }
@@ -799,9 +1155,10 @@ function InlineQtyForm({ label, cta, onSubmit, onCancel }) {
   );
 }
 
-function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
+function ProductForm({ initial, userId, fxRate, categories, onSave, onCancel }) {
   const [name, setName] = useState(initial.name || "");
   const [description, setDescription] = useState(initial.description || "");
+  const [categoryId, setCategoryId] = useState(initial.categoryId || "");
   const [sampleCost, setSampleCost] = useState(initial.sampleCost ?? "");
   const [cost10, setCost10] = useState(initial.cost10 ?? "");
   const [cost20, setCost20] = useState(initial.cost20 ?? "");
@@ -814,6 +1171,9 @@ function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
   const [costCurrency, setCostCurrency] = useState("GBP"); // costs are always stored in GBP; this just controls entry mode
+
+  const selectedCategory = categories.find((c) => c.id === categoryId);
+  const hasSizes = !!(selectedCategory?.sizes?.length);
 
   const handleFile = async (e) => {
     const file = e.target.files?.[0];
@@ -843,6 +1203,7 @@ function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
       id: initial.id || uid(),
       name: name.trim(),
       description: description.trim(),
+      categoryId: categoryId || null,
       imageUrl,
       imagePath,
       sampleCost: toGBP(sampleCost),
@@ -850,7 +1211,9 @@ function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
       cost20: toGBP(cost20),
       cost50: toGBP(cost50),
       salePrice: Number(salePrice) || 0,
-      stock: Number(stock) || 0,
+      stock: hasSizes ? sumSizes(initial.stockBySize) : Number(stock) || 0,
+      stockBySize: hasSizes ? (initial.stockBySize || null) : null,
+      soldBySize: hasSizes ? (initial.soldBySize || null) : null,
       sold: initial.sold || 0,
       notes: notes.trim(),
     });
@@ -879,8 +1242,25 @@ function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
         <Field label="Product name" span={2}><input style={styles.input} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Forest Green Rugby Polo" /></Field>
         <Field label="Description" span={2}><textarea style={{ ...styles.input, minHeight: 50 }} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description — fabric, fit, colourway" /></Field>
 
+        <Field label="Category">
+          <select style={styles.input} value={categoryId} onChange={(e) => setCategoryId(e.target.value)}>
+            <option value="">No category</option>
+            {categories.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </Field>
+
         <Field label="Sale price (£)"><input type="number" style={styles.input} value={salePrice} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" /></Field>
-        <Field label="Starting stock"><input type="number" style={styles.input} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="0" /></Field>
+
+        {!hasSizes && (
+          <Field label="Starting stock"><input type="number" style={styles.input} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="0" /></Field>
+        )}
+        {hasSizes && (
+          <Field label="Stock">
+            <div style={{ fontSize: 12.5, color: "var(--ink-soft)", paddingTop: 8 }}>
+              Tracked per size ({selectedCategory.sizes.join(", ")}) — set quantities from "Manage stock" after saving.
+            </div>
+          </Field>
+        )}
 
         <Field label="Supplier cost currency" span={2}>
           <div style={{ display: "flex", gap: 6 }}>
@@ -1135,4 +1515,7 @@ const styles = {
   priceCell: { background: "var(--paper)", borderRadius: 8, padding: "8px 10px" },
   productThumb: { width: 64, height: 64, borderRadius: 8, objectFit: "cover", background: "var(--paper)", border: "1px solid var(--line)", flexShrink: 0 },
   fxPreview: { fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--olive)", marginTop: 4 },
+  sizeTable: { width: "100%", borderCollapse: "collapse", fontSize: 12.5 },
+  sizeTh: { textAlign: "left", padding: "6px 10px", borderBottom: "1px solid var(--line)", fontFamily: "var(--font-mono)", fontSize: 10.5, letterSpacing: 0.5, textTransform: "uppercase", color: "var(--ink-soft)" },
+  sizeTd: { padding: "6px 10px", borderBottom: "1px solid var(--line)" },
 };
