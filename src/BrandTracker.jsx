@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Wallet, Package, ArrowDownCircle, ArrowUpCircle, Plus, Trash2, Check,
   AlertCircle, Pencil, X, Send, Repeat, LayoutGrid, LogOut, PackagePlus,
-  ShoppingBag, TrendingUp,
+  ShoppingBag, TrendingUp, ImagePlus, Loader2,
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend,
@@ -104,6 +104,25 @@ async function saveRemoteData(userId, payload) {
   if (error) throw error;
 }
 
+const IMAGE_BUCKET = "product-images";
+
+async function uploadProductImage(userId, file) {
+  const ext = (file.name.split(".").pop() || "jpg").toLowerCase();
+  const path = `${userId}/${uid()}.${ext}`;
+  const { error } = await supabase.storage.from(IMAGE_BUCKET).upload(path, file, { upsert: false });
+  if (error) throw error;
+  const { data } = supabase.storage.from(IMAGE_BUCKET).getPublicUrl(path);
+  return { path, url: data.publicUrl };
+}
+
+async function deleteProductImage(path) {
+  try {
+    await supabase.storage.from(IMAGE_BUCKET).remove([path]);
+  } catch (e) {
+    console.error("Image delete failed", e);
+  }
+}
+
 /* ---------------------------------------------------------------------- */
 /* Root                                                                     */
 /* ---------------------------------------------------------------------- */
@@ -166,7 +185,7 @@ export default function BrandTracker({ session }) {
         <TopBar saveError={saveError} />
         <div style={styles.content}>
           {tab === "overview" && <Overview data={data} setData={setData} />}
-          {tab === "products" && <Products data={data} setData={setData} />}
+          {tab === "products" && <Products data={data} setData={setData} userId={userId} />}
           {tab === "income" && <Ledger kind="income" data={data} setData={setData} />}
           {tab === "expenses" && <Ledger kind="expenses" data={data} setData={setData} />}
         </div>
@@ -523,7 +542,7 @@ function EmptyRow({ text }) {
 /* Products / Inventory                                                     */
 /* ---------------------------------------------------------------------- */
 
-function Products({ data, setData }) {
+function Products({ data, setData, userId }) {
   const [form, setForm] = useState(null);
   const [saleFor, setSaleFor] = useState(null);
   const [restockFor, setRestockFor] = useState(null);
@@ -538,6 +557,8 @@ function Products({ data, setData }) {
 
   const remove = (id) => {
     if (!window.confirm("Delete this product? Past sales stay in your income log.")) return;
+    const product = data.products.find((p) => p.id === id);
+    if (product?.imagePath) deleteProductImage(product.imagePath);
     setData((d) => ({ ...d, products: d.products.filter((p) => p.id !== id) }));
   };
 
@@ -585,7 +606,7 @@ function Products({ data, setData }) {
         action={<button className="nmh-btn" style={styles.primaryBtn} onClick={() => setForm({})}><Plus size={14} /> Add product</button>}
       />
 
-      {form && <ProductForm initial={form} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
+      {form && <ProductForm initial={form} userId={userId} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
 
       {data.products.length === 0 && !form && <div style={styles.card}><EmptyRow text="No products yet. Add your first one above." /></div>}
 
@@ -598,10 +619,20 @@ function Products({ data, setData }) {
           return (
             <div key={p.id} style={styles.card}>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", flexWrap: "wrap", gap: 10 }}>
-                <div>
-                  <div style={{ fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>{p.name}</div>
-                  <div style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--ink-soft)", marginTop: 2 }}>
-                    Sale price {fmtGBP2(p.salePrice)} · margin ~{fmtGBP2(margin50)} ({marginPct}%) at best batch
+                <div style={{ display: "flex", gap: 14, alignItems: "flex-start" }}>
+                  {p.imageUrl ? (
+                    <img src={p.imageUrl} alt={p.name} style={styles.productThumb} />
+                  ) : (
+                    <div style={{ ...styles.productThumb, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-soft)" }}>
+                      <Package size={20} />
+                    </div>
+                  )}
+                  <div>
+                    <div style={{ fontFamily: "var(--font-display)", fontSize: 19, fontWeight: 600 }}>{p.name}</div>
+                    <div style={{ fontFamily: "var(--font-mono)", fontSize: 12.5, color: "var(--ink-soft)", marginTop: 2 }}>
+                      Sale price {fmtGBP2(p.salePrice)} · margin ~{fmtGBP2(margin50)} ({marginPct}%) at best batch
+                    </div>
+                    {p.description && <div style={{ fontSize: 12.5, color: "var(--ink-soft)", marginTop: 4, maxWidth: 420 }}>{p.description}</div>}
                   </div>
                 </div>
                 <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
@@ -668,8 +699,9 @@ function InlineQtyForm({ label, cta, onSubmit, onCancel }) {
   );
 }
 
-function ProductForm({ initial, onSave, onCancel }) {
+function ProductForm({ initial, userId, onSave, onCancel }) {
   const [name, setName] = useState(initial.name || "");
+  const [description, setDescription] = useState(initial.description || "");
   const [sampleCost, setSampleCost] = useState(initial.sampleCost ?? "");
   const [cost10, setCost10] = useState(initial.cost10 ?? "");
   const [cost20, setCost20] = useState(initial.cost20 ?? "");
@@ -677,12 +709,38 @@ function ProductForm({ initial, onSave, onCancel }) {
   const [salePrice, setSalePrice] = useState(initial.salePrice ?? "");
   const [stock, setStock] = useState(initial.stock ?? 0);
   const [notes, setNotes] = useState(initial.notes || "");
+  const [imageUrl, setImageUrl] = useState(initial.imageUrl || "");
+  const [imagePath, setImagePath] = useState(initial.imagePath || "");
+  const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+
+  const handleFile = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    setUploadError("");
+    try {
+      const oldPath = imagePath;
+      const { path, url } = await uploadProductImage(userId, file);
+      setImageUrl(url);
+      setImagePath(path);
+      if (oldPath) deleteProductImage(oldPath);
+    } catch (err) {
+      console.error(err);
+      setUploadError("Upload failed — try a smaller image or check your connection.");
+    } finally {
+      setUploading(false);
+    }
+  };
 
   const save = () => {
     if (!name.trim()) return;
     onSave({
       id: initial.id || uid(),
       name: name.trim(),
+      description: description.trim(),
+      imageUrl,
+      imagePath,
       sampleCost: Number(sampleCost) || 0,
       cost10: Number(cost10) || 0,
       cost20: Number(cost20) || 0,
@@ -697,7 +755,26 @@ function ProductForm({ initial, onSave, onCancel }) {
   return (
     <div style={{ ...styles.card, marginBottom: 14, background: "var(--paper-raised)" }}>
       <div style={styles.formGrid}>
+        <Field label="Product photo" span={2}>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            {imageUrl ? (
+              <img src={imageUrl} alt="" style={styles.productThumb} />
+            ) : (
+              <div style={{ ...styles.productThumb, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-soft)" }}>
+                <Package size={20} />
+              </div>
+            )}
+            <div>
+              <input type="file" accept="image/*" onChange={handleFile} disabled={uploading} style={{ fontSize: 12.5 }} />
+              {uploading && <div style={{ fontSize: 11.5, color: "var(--ink-soft)", marginTop: 4 }}>Uploading…</div>}
+              {uploadError && <div style={{ fontSize: 11.5, color: "var(--rust)", marginTop: 4 }}>{uploadError}</div>}
+            </div>
+          </div>
+        </Field>
+
         <Field label="Product name" span={2}><input style={styles.input} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Forest Green Rugby Polo" /></Field>
+        <Field label="Description" span={2}><textarea style={{ ...styles.input, minHeight: 50 }} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Short description — fabric, fit, colourway" /></Field>
+
         <Field label="Sale price (£)"><input type="number" style={styles.input} value={salePrice} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" /></Field>
         <Field label="Starting stock"><input type="number" style={styles.input} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="0" /></Field>
 
@@ -709,7 +786,7 @@ function ProductForm({ initial, onSave, onCancel }) {
         <Field label="Notes" span={2}><textarea style={{ ...styles.input, minHeight: 50 }} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Supplier, sizing, fabric, anything worth remembering" /></Field>
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 14 }}>
-        <button className="nmh-btn" style={styles.primaryBtn} onClick={save}>Save product</button>
+        <button className="nmh-btn" style={styles.primaryBtn} onClick={save} disabled={uploading}>Save product</button>
         <button className="nmh-btn" style={styles.secondaryBtn} onClick={onCancel}>Cancel</button>
       </div>
     </div>
@@ -932,4 +1009,5 @@ const styles = {
   iconGhost: { background: "transparent", border: "1px solid var(--line)", borderRadius: 6, padding: 6, display: "flex", alignItems: "center", justifyContent: "center", color: "var(--ink-soft)" },
   priceGrid: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10, marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" },
   priceCell: { background: "var(--paper)", borderRadius: 8, padding: "8px 10px" },
+  productThumb: { width: 64, height: 64, borderRadius: 8, objectFit: "cover", background: "var(--paper)", border: "1px solid var(--line)", flexShrink: 0 },
 };
