@@ -2,7 +2,7 @@ import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Wallet, Package, ArrowDownCircle, ArrowUpCircle, Plus, Trash2, Check,
   AlertCircle, Pencil, X, Send, Repeat, LayoutGrid, LogOut, PackagePlus,
-  ShoppingBag, TrendingUp, ImagePlus, Loader2, Tags, Ruler,
+  ShoppingBag, TrendingUp, ImagePlus, Loader2, Tags, Ruler, FlaskConical,
 } from "lucide-react";
 import {
   ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend,
@@ -60,10 +60,11 @@ const isOverdue = (item) => item.status !== "paid" && item.dueDate && item.dueDa
 
 const FREQ_LABEL = { weekly: "Weekly", fortnightly: "Fortnightly", monthly: "Monthly", quarterly: "Quarterly", yearly: "Yearly" };
 
-const EXPENSE_CATEGORIES = ["Production", "Marketing & ads", "Model / talent", "Shipping", "Packaging", "Platform & fees", "Other"];
+const EXPENSE_CATEGORIES = ["Production", "Sampling", "Marketing & ads", "Model / talent", "Shipping", "Packaging", "Platform & fees", "Other"];
 
 const CATEGORY_COLORS = {
   "Production": "#8A6D3B",
+  "Sampling": "#C9A15E",
   "Marketing & ads": "#B5562F",
   "Model / talent": "#6B7A4F",
   "Shipping": "#4E6E81",
@@ -882,6 +883,7 @@ function Products({ data, setData, userId }) {
   const [saleFor, setSaleFor] = useState(null);
   const [stockFor, setStockFor] = useState(null);
   const [guideFor, setGuideFor] = useState(null);
+  const [sampleFor, setSampleFor] = useState(null);
   const [categoryFilter, setCategoryFilter] = useState("all");
 
   const addOrUpdate = (product) => {
@@ -893,10 +895,39 @@ function Products({ data, setData, userId }) {
   };
 
   const remove = (id) => {
-    if (!window.confirm("Delete this product? Past sales stay in your income log.")) return;
+    if (!window.confirm("Delete this product? Its logged sales will also be removed from Income so revenue doesn't linger for a product that no longer exists.")) return;
     const product = data.products.find((p) => p.id === id);
     if (product?.imagePath) deleteProductImage(product.imagePath);
-    setData((d) => ({ ...d, products: d.products.filter((p) => p.id !== id) }));
+    setData((d) => ({
+      ...d,
+      products: d.products.filter((p) => p.id !== id),
+      income: d.income.filter((i) => !(i.source === "sale" && i.productId === id)),
+    }));
+  };
+
+  const logSample = (product, qty, unitCost) => {
+    const q = Number(qty);
+    const cost = Number(unitCost);
+    if (!q || q <= 0 || !cost || cost <= 0) return;
+    setData((d) => ({
+      ...d,
+      expenses: [
+        ...d.expenses,
+        {
+          id: uid(),
+          description: `${product.name} — sample order × ${q}`,
+          amount: q * cost,
+          type: "standalone",
+          frequency: null,
+          dueDate: todayISO(),
+          status: "paid",
+          category: "Sampling",
+          source: "sample",
+          productId: product.id,
+        },
+      ],
+    }));
+    setSampleFor(null);
   };
 
   const logSale = (product, size, qty) => {
@@ -1020,6 +1051,7 @@ function Products({ data, setData, userId }) {
                     <PackagePlus size={13} /> {hasSizes ? "Manage stock" : "Restock"}
                   </button>
                   <button className="nmh-btn" style={{ ...styles.secondaryBtnSm, background: "var(--charcoal)", color: "#fff", border: "none" }} onClick={() => setSaleFor(p)}><ShoppingBag size={13} /> Log sale</button>
+                  <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => setSampleFor(p)}><FlaskConical size={13} /> Log sample</button>
                   <button className="nmh-btn" style={styles.iconGhost} onClick={() => setForm(p)}><Pencil size={14} /></button>
                   <button className="nmh-btn" style={styles.iconGhost} onClick={() => remove(p.id)}><Trash2 size={14} /></button>
                 </div>
@@ -1046,6 +1078,11 @@ function Products({ data, setData, userId }) {
                   <InlineQtyForm label="Units received" cta="Add to stock" onSubmit={(q) => restock(p, q)} onCancel={() => setStockFor(null)} />
                 )
               )}
+
+              {sampleFor?.id === p.id && (
+                <SampleOrderForm defaultCost={p.sampleCost} onSubmit={(q, cost) => logSample(p, q, cost)} onCancel={() => setSampleFor(null)} />
+              )}
+
 
               <div style={styles.priceGrid}>
                 <PriceCell label="Sample / single unit" value={p.sampleCost} />
@@ -1121,6 +1158,27 @@ function SaleForm({ sizes, stockBySize, onSubmit, onCancel }) {
       <input autoFocus type="number" value={qty} onChange={(e) => setQty(e.target.value)} onKeyDown={(e) => e.key === "Enter" && onSubmit(size, qty)} style={{ ...styles.input, width: 80 }} />
       <button className="nmh-btn" style={{ ...styles.primaryBtn, background: "var(--charcoal)" }} onClick={() => onSubmit(size, qty)}>Log sale</button>
       <button className="nmh-btn" style={styles.iconGhost} onClick={onCancel}><X size={16} /></button>
+    </div>
+  );
+}
+
+function SampleOrderForm({ defaultCost, onSubmit, onCancel }) {
+  const [qty, setQty] = useState(1);
+  const [cost, setCost] = useState(defaultCost || "");
+
+  return (
+    <div style={{ marginTop: 10, padding: 10, background: "var(--paper)", borderRadius: 8 }}>
+      <div style={{ fontSize: 12, color: "var(--ink-soft)", marginBottom: 8 }}>
+        Logs an expense for ordering a sample — subtracted from your finances just like any other expense.
+      </div>
+      <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Units</span>
+        <input autoFocus type="number" value={qty} onChange={(e) => setQty(e.target.value)} style={{ ...styles.input, width: 70 }} />
+        <span style={{ fontSize: 12.5, color: "var(--ink-soft)" }}>Cost per unit (£)</span>
+        <input type="number" value={cost} onChange={(e) => setCost(e.target.value)} onKeyDown={(e) => e.key === "Enter" && onSubmit(qty, cost)} style={{ ...styles.input, width: 90 }} />
+        <button className="nmh-btn" style={styles.primaryBtn} onClick={() => onSubmit(qty, cost)}>Log sample order</button>
+        <button className="nmh-btn" style={styles.iconGhost} onClick={onCancel}><X size={16} /></button>
+      </div>
     </div>
   );
 }
