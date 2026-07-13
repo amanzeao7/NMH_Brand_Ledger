@@ -78,6 +78,8 @@ const emptyData = () => ({
   products: [],
   income: [],
   expenses: [],
+  fxRate: null,
+  fxRateUpdated: null,
 });
 
 /* Best available per-unit cost for a product, given current stock context */
@@ -123,6 +125,16 @@ async function deleteProductImage(path) {
   }
 }
 
+/* Free, no-key FX rate lookup via frankfurter.app */
+async function fetchFxRate() {
+  const res = await fetch("https://api.frankfurter.app/latest?from=USD&to=GBP");
+  if (!res.ok) throw new Error("FX lookup failed");
+  const json = await res.json();
+  const rate = json?.rates?.GBP;
+  if (!rate) throw new Error("No rate in response");
+  return rate;
+}
+
 /* ---------------------------------------------------------------------- */
 /* Root                                                                     */
 /* ---------------------------------------------------------------------- */
@@ -149,6 +161,22 @@ export default function BrandTracker({ session }) {
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [userId]);
+
+  useEffect(() => {
+    if (!loaded || !data) return;
+    const staleMs = 12 * 60 * 60 * 1000; // 12 hours
+    const isStale = !data.fxRateUpdated || Date.now() - new Date(data.fxRateUpdated).getTime() > staleMs;
+    if (!isStale) return;
+    (async () => {
+      try {
+        const rate = await fetchFxRate();
+        setData((d) => ({ ...d, fxRate: rate, fxRateUpdated: new Date().toISOString() }));
+      } catch (e) {
+        console.error("FX fetch failed", e);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [loaded]);
 
   useEffect(() => {
     if (!loaded || !data) return;
@@ -538,6 +566,71 @@ function EmptyRow({ text }) {
   return <div style={{ padding: "14px 0", fontSize: 13, color: "var(--ink-soft)", fontStyle: "italic" }}>{text}</div>;
 }
 
+function FxRateCard({ data, setData }) {
+  const [refreshing, setRefreshing] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [val, setVal] = useState(data.fxRate || "");
+  const [error, setError] = useState("");
+
+  const refresh = async () => {
+    setRefreshing(true);
+    setError("");
+    try {
+      const rate = await fetchFxRate();
+      setData((d) => ({ ...d, fxRate: rate, fxRateUpdated: new Date().toISOString() }));
+    } catch (e) {
+      setError("Couldn't fetch a live rate — check your connection or set one manually.");
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
+  const saveManual = () => {
+    const rate = Number(val);
+    if (!rate || rate <= 0) return;
+    setData((d) => ({ ...d, fxRate: rate, fxRateUpdated: new Date().toISOString() }));
+    setEditing(false);
+  };
+
+  const updatedLabel = data.fxRateUpdated
+    ? new Date(data.fxRateUpdated).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })
+    : "never";
+
+  return (
+    <div style={{ ...styles.card, marginBottom: 14, display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 10 }}>
+      <div>
+        <div style={{ fontFamily: "var(--font-mono)", fontSize: 11, letterSpacing: 0.8, textTransform: "uppercase", color: "var(--ink-soft)" }}>
+          USD → GBP rate
+        </div>
+        {!editing ? (
+          <div style={{ fontFamily: "var(--font-display)", fontSize: 20, fontWeight: 600, marginTop: 2 }}>
+            {data.fxRate ? `$1 = £${Number(data.fxRate).toFixed(4)}` : "Not set yet"}
+          </div>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 4 }}>
+            <input autoFocus type="number" step="0.0001" value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => e.key === "Enter" && saveManual()} style={{ ...styles.input, width: 110 }} />
+            <button className="nmh-btn" style={styles.primaryBtn} onClick={saveManual}>Save</button>
+            <button className="nmh-btn" style={styles.iconGhost} onClick={() => setEditing(false)}><X size={16} /></button>
+          </div>
+        )}
+        <div style={{ fontSize: 11.5, color: error ? "var(--rust)" : "var(--ink-soft)", marginTop: 4 }}>
+          {error || `Updated ${updatedLabel} · used to convert USD product costs to GBP`}
+        </div>
+      </div>
+      {!editing && (
+        <div style={{ display: "flex", gap: 6 }}>
+          <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={refresh} disabled={refreshing}>
+            {refreshing ? "Refreshing…" : "Refresh rate"}
+          </button>
+          <button className="nmh-btn" style={styles.secondaryBtnSm} onClick={() => { setVal(data.fxRate || ""); setEditing(true); }}>
+            Set manually
+          </button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /* ---------------------------------------------------------------------- */
 /* Products / Inventory                                                     */
 /* ---------------------------------------------------------------------- */
@@ -606,7 +699,9 @@ function Products({ data, setData, userId }) {
         action={<button className="nmh-btn" style={styles.primaryBtn} onClick={() => setForm({})}><Plus size={14} /> Add product</button>}
       />
 
-      {form && <ProductForm initial={form} userId={userId} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
+      <FxRateCard data={data} setData={setData} />
+
+      {form && <ProductForm initial={form} userId={userId} fxRate={data.fxRate} onSave={addOrUpdate} onCancel={() => setForm(null)} />}
 
       {data.products.length === 0 && !form && <div style={styles.card}><EmptyRow text="No products yet. Add your first one above." /></div>}
 
@@ -699,7 +794,7 @@ function InlineQtyForm({ label, cta, onSubmit, onCancel }) {
   );
 }
 
-function ProductForm({ initial, userId, onSave, onCancel }) {
+function ProductForm({ initial, userId, fxRate, onSave, onCancel }) {
   const [name, setName] = useState(initial.name || "");
   const [description, setDescription] = useState(initial.description || "");
   const [sampleCost, setSampleCost] = useState(initial.sampleCost ?? "");
@@ -713,6 +808,7 @@ function ProductForm({ initial, userId, onSave, onCancel }) {
   const [imagePath, setImagePath] = useState(initial.imagePath || "");
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState("");
+  const [costCurrency, setCostCurrency] = useState("GBP"); // costs are always stored in GBP; this just controls entry mode
 
   const handleFile = async (e) => {
     const file = e.target.files?.[0];
@@ -733,6 +829,9 @@ function ProductForm({ initial, userId, onSave, onCancel }) {
     }
   };
 
+  const toGBP = (n) => (costCurrency === "USD" ? Number(n || 0) * (Number(fxRate) || 0) : Number(n || 0));
+  const preview = (n) => (costCurrency === "USD" && fxRate && n ? `≈ ${fmtGBP2(toGBP(n))}` : null);
+
   const save = () => {
     if (!name.trim()) return;
     onSave({
@@ -741,10 +840,10 @@ function ProductForm({ initial, userId, onSave, onCancel }) {
       description: description.trim(),
       imageUrl,
       imagePath,
-      sampleCost: Number(sampleCost) || 0,
-      cost10: Number(cost10) || 0,
-      cost20: Number(cost20) || 0,
-      cost50: Number(cost50) || 0,
+      sampleCost: toGBP(sampleCost),
+      cost10: toGBP(cost10),
+      cost20: toGBP(cost20),
+      cost50: toGBP(cost50),
       salePrice: Number(salePrice) || 0,
       stock: Number(stock) || 0,
       sold: initial.sold || 0,
@@ -778,10 +877,30 @@ function ProductForm({ initial, userId, onSave, onCancel }) {
         <Field label="Sale price (£)"><input type="number" style={styles.input} value={salePrice} onChange={(e) => setSalePrice(e.target.value)} placeholder="0" /></Field>
         <Field label="Starting stock"><input type="number" style={styles.input} value={stock} onChange={(e) => setStock(e.target.value)} placeholder="0" /></Field>
 
-        <Field label="Sample / single unit cost (£)"><input type="number" style={styles.input} value={sampleCost} onChange={(e) => setSampleCost(e.target.value)} placeholder="0" /></Field>
-        <Field label="Cost @ qty 10 (£/unit)"><input type="number" style={styles.input} value={cost10} onChange={(e) => setCost10(e.target.value)} placeholder="0" /></Field>
-        <Field label="Cost @ qty 20 (£/unit)"><input type="number" style={styles.input} value={cost20} onChange={(e) => setCost20(e.target.value)} placeholder="0" /></Field>
-        <Field label="Cost @ qty 50 (£/unit)"><input type="number" style={styles.input} value={cost50} onChange={(e) => setCost50(e.target.value)} placeholder="0" /></Field>
+        <Field label="Supplier cost currency" span={2}>
+          <div style={{ display: "flex", gap: 6 }}>
+            <button type="button" className="nmh-btn" onClick={() => setCostCurrency("GBP")} style={{ ...styles.secondaryBtnSm, background: costCurrency === "GBP" ? "var(--charcoal)" : "transparent", color: costCurrency === "GBP" ? "#fff" : "var(--ink)" }}>£ GBP</button>
+            <button type="button" className="nmh-btn" onClick={() => setCostCurrency("USD")} style={{ ...styles.secondaryBtnSm, background: costCurrency === "USD" ? "var(--charcoal)" : "transparent", color: costCurrency === "USD" ? "#fff" : "var(--ink)" }}>$ USD</button>
+            {costCurrency === "USD" && !fxRate && <span style={{ fontSize: 11.5, color: "var(--rust)", alignSelf: "center" }}>No rate set yet — check the card above.</span>}
+          </div>
+        </Field>
+
+        <Field label={`Sample / single unit cost (${costCurrency === "USD" ? "$" : "£"})`}>
+          <input type="number" style={styles.input} value={sampleCost} onChange={(e) => setSampleCost(e.target.value)} placeholder="0" />
+          {preview(sampleCost) && <div style={styles.fxPreview}>{preview(sampleCost)}</div>}
+        </Field>
+        <Field label={`Cost @ qty 10 (${costCurrency === "USD" ? "$" : "£"}/unit)`}>
+          <input type="number" style={styles.input} value={cost10} onChange={(e) => setCost10(e.target.value)} placeholder="0" />
+          {preview(cost10) && <div style={styles.fxPreview}>{preview(cost10)}</div>}
+        </Field>
+        <Field label={`Cost @ qty 20 (${costCurrency === "USD" ? "$" : "£"}/unit)`}>
+          <input type="number" style={styles.input} value={cost20} onChange={(e) => setCost20(e.target.value)} placeholder="0" />
+          {preview(cost20) && <div style={styles.fxPreview}>{preview(cost20)}</div>}
+        </Field>
+        <Field label={`Cost @ qty 50 (${costCurrency === "USD" ? "$" : "£"}/unit)`}>
+          <input type="number" style={styles.input} value={cost50} onChange={(e) => setCost50(e.target.value)} placeholder="0" />
+          {preview(cost50) && <div style={styles.fxPreview}>{preview(cost50)}</div>}
+        </Field>
 
         <Field label="Notes" span={2}><textarea style={{ ...styles.input, minHeight: 50 }} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Supplier, sizing, fabric, anything worth remembering" /></Field>
       </div>
@@ -1010,4 +1129,5 @@ const styles = {
   priceGrid: { display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 10, marginTop: 14, paddingTop: 14, borderTop: "1px solid var(--line)" },
   priceCell: { background: "var(--paper)", borderRadius: 8, padding: "8px 10px" },
   productThumb: { width: 64, height: 64, borderRadius: 8, objectFit: "cover", background: "var(--paper)", border: "1px solid var(--line)", flexShrink: 0 },
+  fxPreview: { fontSize: 11, fontFamily: "var(--font-mono)", color: "var(--olive)", marginTop: 4 },
 };
