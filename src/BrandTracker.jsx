@@ -125,14 +125,19 @@ async function deleteProductImage(path) {
   }
 }
 
-/* Free, no-key FX rate lookup via frankfurter.app */
+/* FX rate lookup via our own /api/fx-rate serverless function — this avoids
+   depending on the third-party API's CORS headers, since the browser only
+   ever talks to our own domain. */
 async function fetchFxRate() {
-  const res = await fetch("https://api.frankfurter.app/latest?from=USD&to=GBP");
-  if (!res.ok) throw new Error("FX lookup failed");
+  const res = await fetch("/api/fx-rate");
+  if (!res.ok) {
+    let detail = "";
+    try { detail = (await res.json())?.error || ""; } catch (e) {}
+    throw new Error(detail || `FX lookup failed (${res.status})`);
+  }
   const json = await res.json();
-  const rate = json?.rates?.GBP;
-  if (!rate) throw new Error("No rate in response");
-  return rate;
+  if (!json?.rate) throw new Error("No rate in response");
+  return json.rate;
 }
 
 /* ---------------------------------------------------------------------- */
@@ -579,7 +584,7 @@ function FxRateCard({ data, setData }) {
       const rate = await fetchFxRate();
       setData((d) => ({ ...d, fxRate: rate, fxRateUpdated: new Date().toISOString() }));
     } catch (e) {
-      setError("Couldn't fetch a live rate — check your connection or set one manually.");
+      setError(`Couldn't fetch a live rate (${e.message || "unknown error"}) — set one manually below.`);
     } finally {
       setRefreshing(false);
     }
